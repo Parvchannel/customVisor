@@ -3,6 +3,7 @@ package com.macedonga.visor.home
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import android.provider.ContactsContract
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -212,17 +213,30 @@ class HomeViewModel @Inject constructor(
 
     /** Takes a photo on the glasses, brings it here and has the models describe it. */
     fun takePhoto() {
-        if (looking?.isActive == true) return
+        if (looking?.isActive == true) {
+            Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() skipped: previous job still active")
+            return
+        }
+        Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() initiated. Current link state: ${connection.state.value.link}, camera state: ${connection.state.value.device?.camera}")
         looking = viewModelScope.launch {
             _look.value = try {
-                val jpeg = snapshot.take { _look.value = PhotoLook.Working(it) }
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() - calling snapshot.take()")
+                val jpeg = snapshot.take { step ->
+                    Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() - progress step: $step")
+                    _look.value = PhotoLook.Working(step)
+                }
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() - snapshot obtained: ${jpeg.size} bytes. Step: DESCRIBING")
                 _look.value = PhotoLook.Working(SnapStep.DESCRIBING)
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() - calling MultiModel.askAll()")
                 val answers = MultiModel.askAll(MultiModel.DESCRIBE, jpeg)
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() - MultiModel answered with ${answers.size} responses: ${answers.keys}")
                 check(answers.isNotEmpty()) { "No model answered within 60 seconds." }
                 PhotoLook.Described(jpeg, answers.entries.joinToString("\n\n") { (name, text) -> "$name: $text" })
             } catch (e: CancellationException) {
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() cancelled")
                 throw e
             } catch (e: Exception) {
+                Log.d("CUSTOM_CODE_DAT", "HomeScreen.takePhoto() failed with exception: ${e.message}", e)
                 PhotoLook.Failed(e.message ?: e.toString())
             }
         }
@@ -321,8 +335,8 @@ fun HomeScreen(
     val haptics = rememberHaptics()
     val stage = LocalStage.current
     HideGestureHandle()
-    val look by model.look.collectAsStateWithLifecycle()
-    look?.let { PhotoLookSheet(it, model::closeLook) }
+    val photoLook by model.look.collectAsStateWithLifecycle()
+    photoLook?.let { PhotoLookSheet(it, model::closeLook) }
     // Only the launch gets an entrance: coming back from another screen, the home is simply there as it was.
     val firstVisit = remember { !returning.entered }
     LaunchedEffect(Unit) { returning.entered = true }

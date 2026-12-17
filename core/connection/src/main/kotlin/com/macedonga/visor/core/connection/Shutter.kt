@@ -1,5 +1,6 @@
 package com.macedonga.visor.core.connection
 
+import android.util.Log
 import com.macedonga.visor.core.session.LinkState
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -61,22 +62,33 @@ class Shutter(private val connection: GlassesConnection) {
         if (connection.state.value.device?.camera == CAMERA_VIDEO_STARTED) stop() else video(kind)
 
     private suspend fun ask(what: String, done: (String?) -> Boolean, intent: () -> ByteArray): Boolean {
+        Log.d("CUSTOM_CODE_DAT", "Shutter.ask(what=$what) - link=${connection.state.value.link}, camera=${connection.state.value.device?.camera}")
         if (connection.state.value.link != LinkState.READY) {
+            Log.d("CUSTOM_CODE_DAT", "Shutter.ask(what=$what) failed: Link state is not READY (${connection.state.value.link})")
             _notes.tryEmit("$what: not connected")
             return false
         }
         val answered = coroutineScope {
             // Watching before sending, so a quick answer is not missed; the state at hand is not one.
-            val seen = async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(ANSWER_MS) { connection.state.map { it.device?.camera }.drop(1).first(done) } }
+            val seen = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeoutOrNull(ANSWER_MS) {
+                    connection.state.map { it.device?.camera }.drop(1).first {
+                        Log.d("CUSTOM_CODE_DAT", "Shutter.ask(what=$what) received camera state change: $it")
+                        done(it)
+                    }
+                }
+            }
+            Log.d("CUSTOM_CODE_DAT", "Shutter.ask(what=$what) sending SNIntent to glasses...")
             connection.submit { it.sendOnService(SVC_STATUS, SnApp.MT_SNINTENT, intent()) }
             seen.await()
         }
+        Log.d("CUSTOM_CODE_DAT", "Shutter.ask(what=$what) result: answered=$answered")
         _notes.tryEmit(if (answered != null) "$what: $answered" else "$what: no answer from the glasses")
         return answered != null
     }
 
     private companion object {
-        const val ANSWER_MS = 5_000L
+        const val ANSWER_MS = 10_000L
         const val ROBUSTA_CAPTURE = "action.robusta.capture"
         const val AGENTIC_START_RECORDING = "com.meta.smartglass.app.intent.action.AGENTIC_START_RECORDING"
         const val CLOSE_APP_CAPTURE = "com.meta.smartglass.app.intent.action.CLOSE_APP_CAPTURE"

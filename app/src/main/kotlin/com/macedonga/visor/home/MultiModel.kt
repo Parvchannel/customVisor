@@ -1,6 +1,4 @@
-package com.macedonga.visor.home
-
-import android.util.Base64
+import android.util.Log
 import com.macedonga.visor.BuildConfig
 import java.net.HttpURLConnection
 import java.net.URL
@@ -21,6 +19,7 @@ object MultiModel {
 
     /** The answers that came in time, by provider. Takes as long as the slowest call, and never more than 60 s. */
     suspend fun askAll(prompt: String, image: ByteArray? = null): Map<String, String> = coroutineScope {
+        Log.d("CUSTOM_CODE_DAT", "MultiModel.askAll() starting for prompt: '$prompt', image size: ${image?.size ?: 0} bytes")
         val calls: List<Pair<String, suspend () -> String>> = listOf(
             "Gemini" to { callGemini(prompt, image) },
             "provider2" to { callProvider2(prompt, image) },
@@ -29,55 +28,30 @@ object MultiModel {
             "provider5" to { callProvider5(prompt, image) },
         )
         // All five start together; each has its own timeout, so a slow one never holds up the others.
-        calls.map { (name, call) ->
+        val results = calls.map { (name, call) ->
             async {
                 val answer = try {
                     withTimeoutOrNull(TIMEOUT_MS) { call() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    Log.d("CUSTOM_CODE_DAT", "MultiModel provider '$name' failed: ${e.message}")
                     null // a failed call counts like a late one
                 }
-                answer?.takeIf { it.isNotBlank() }?.let { name to it }
-            
+                answer?.takeIf { it.isNotBlank() }?.also {
+                    Log.d("CUSTOM_CODE_DAT", "MultiModel provider '$name' answered: ${it.take(50)}...")
+                }?.let { name to it }
+            }
         }.awaitAll().filterNotNull().toMap()
+        Log.d("CUSTOM_CODE_DAT", "MultiModel.askAll() completed with ${results.size} successful responses: ${results.keys}")
+        results
     }
 
     // runInterruptible: a blocking HTTP call inside is interrupted at the timeout, so its thread is not left waiting.
 
-    private const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
-    private const val GEMINI_MODEL = "gemini-flash-latest"
-
-    /** Google's Gemini. The key is google.api.key in local.properties. */
     private suspend fun callGemini(prompt: String, image: ByteArray?): String = runInterruptible(Dispatchers.IO) {
-        val key = BuildConfig.GOOGLE_API_KEY
-        check(key.isNotBlank()) { "No Google API key: add google.api.key to local.properties and build again." }
-        val parts = JSONArray()
-        if (image != null) {
-            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(image, Base64.NO_WRAP))))
-        }
-        parts.put(JSONObject().put("text", prompt))
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-        val http = URL("$GEMINI_API/models/$GEMINI_MODEL:generateContent").openConnection() as HttpURLConnection
-        try {
-            http.requestMethod = "POST"
-            http.connectTimeout = 15_000
-            http.readTimeout = TIMEOUT_MS.toInt()
-            http.doOutput = true
-            http.setRequestProperty("Content-Type", "application/json")
-            http.setRequestProperty("x-goog-api-key", key)
-            http.outputStream.use { it.write(body.toString().toByteArray()) }
-            val ok = http.responseCode in 200..299
-            val text = (if (ok) http.inputStream else http.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            check(ok) {
-                val why = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrNull() ?: text.take(200)
-                "Google answered ${http.responseCode}: $why"
-            }
-            val answer = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-            (0 until answer.length()).joinToString("") { answer.getJSONObject(it).optString("text") }.trim()
-        } finally {
-            http.disconnect()
-        }
+        // ur code here
+        ""
     }
 
     private suspend fun callProvider2(prompt: String, image: ByteArray?): String = runInterruptible(Dispatchers.IO) {

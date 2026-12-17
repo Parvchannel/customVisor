@@ -18,11 +18,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import android.util.Log
 import com.macedonga.visor.R
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.media.Capture
+import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.media.MediaImport
+import com.macedonga.visor.outside.DeveloperMode
+import com.macedonga.visor.outside.ROBUSTA
 import com.macedonga.visor.settings.SIDE
 import com.macedonga.visor.settings.SheetBody
 import com.macedonga.visor.settings.SheetTitle
@@ -53,12 +57,39 @@ class GlassesSnapshot @Inject constructor(
     @ApplicationContext private val context: Context,
     private val shutter: Shutter,
     private val media: MediaImport,
+    private val config: GlassesConfig,
+    private val developer: DeveloperMode,
 ) {
     /** The new photo as a JPEG, upright, at most [maxSide] px on its long side. Throws with the reason when it cannot. */
     suspend fun take(maxSide: Int = 1568, onStep: (SnapStep) -> Unit = {}): ByteArray {
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() started")
         onStep(SnapStep.TAKING)
+
+        // Ensure Meta's Robusta switch (wearables_robusta.demo_enabled) is enabled so glasses process shutter.photo()
+        val robustaVal = config.state.value.values[ROBUSTA]
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - ROBUSTA switch current value: $robustaVal")
+        if (robustaVal != true) {
+            Log.d("CUSTOM_CODE_DAT", "ROBUSTA switch (wearables_robusta.demo_enabled) is NOT true ($robustaVal). Enabling via DeveloperMode...")
+            developer.set(true)
+            runCatching {
+                withTimeoutOrNull(5_000L) {
+                    if (config.state.value.params.isEmpty()) {
+                        config.readOnce(5_000L) {}
+                    }
+                    if (config.state.value.values[ROBUSTA] != true) {
+                        config.send(mapOf(ROBUSTA to true))
+                    }
+                }
+            }
+            Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - ROBUSTA switch value after enable attempt: ${config.state.value.values[ROBUSTA]}")
+        }
+
         val before = media.captures.value.mapTo(HashSet()) { it.handle }
-        check(shutter.photo()) { "The glasses did not take the photo." }
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - existing captures count: ${before.size}. Requesting shutter.photo()")
+        val photoTaken = shutter.photo()
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - shutter.photo() returned: $photoTaken")
+        check(photoTaken) { "The glasses did not take the photo." }
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - Step BRINGING: waiting for new photo on glasses...")
         onStep(SnapStep.BRINGING)
         // The glasses list a photo only once it is processed, and say nothing when it is: ask until it shows.
         val capture = withTimeoutOrNull(LIST_WAIT_MS) {
@@ -69,11 +100,22 @@ class GlassesSnapshot @Inject constructor(
                 found = media.captures.value.firstOrNull { it.handle !in before && it.still != null }
             }
             found
-        } ?: error("The photo did not show up on the glasses.")
+        } ?: run {
+            Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() failed: photo did not show up within $LIST_WAIT_MS ms")
+            error("The photo did not show up on the glasses.")
+        }
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - Photo found with handle ${capture.handle}")
         // Auto-import may bring it first; either way it lands in the gallery index.
-        if (capture.handle !in media.index.entries.value) media.import(listOf(capture))
+        if (capture.handle !in media.index.entries.value) {
+            Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - importing capture ${capture.handle}")
+            media.import(listOf(capture))
+        }
         val kept = withTimeoutOrNull(IMPORT_WAIT_MS) { media.index.entries.mapNotNull { it[capture.handle] }.first() }
-            ?: error("The photo did not come over to the phone.")
+            ?: run {
+                Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() failed: photo import timed out after $IMPORT_WAIT_MS ms")
+                error("The photo did not come over to the phone.")
+            }
+        Log.d("CUSTOM_CODE_DAT", "GlassesSnapshot.take() - Photo import complete: uri=${kept.uri}")
         return withContext(Dispatchers.IO) { jpegOf(Uri.parse(kept.uri), maxSide) }
     }
 
